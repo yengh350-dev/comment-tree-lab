@@ -55,6 +55,24 @@ class WebTest(unittest.TestCase):
         self.assertEqual(self.send("DELETE", "/api/comments/1"), (200, {"removed": 2}))
         self.assertEqual(self.send("GET", "/api/comments")[1]["comments"], [])
 
+    def test_topics_isolate_same_ids_pin_and_trash(self):
+        status, catalog = self.send("GET", "/api/topics")
+        self.assertEqual(status, 200)
+        self.assertEqual([topic["id"] for topic in catalog["topics"]], ["ride", "library", "club"])
+        for topic in ("ride", "library"):
+            self.assertEqual(self.send("POST", f"/api/comments?topic={topic}",
+                                       {"author": topic, "text": "主评论"}), (201, {"id": 1}))
+        self.assertEqual(self.send("POST", "/api/comments/1/pin?topic=library"), (200, {"pinned": 1}))
+        self.assertEqual(self.send("GET", "/api/comments?topic=ride")[1]["pinned"], 0)
+        self.assertEqual(self.send("DELETE", "/api/comments/1?topic=library"), (200, {"removed": 1}))
+        self.assertEqual(self.send("GET", "/api/comments?topic=ride")[1]["stats"]["total"], 1)
+        self.assertEqual(self.send("GET", "/api/trash?topic=ride")[1]["items"], [])
+        self.assertEqual(self.send("GET", "/api/trash?topic=library")[1]["items"][0]["comment"]["author"], "library")
+        self.assertEqual(self.send("POST", "/api/comments/1/restore?topic=library"), (200, {"restored": 1}))
+        self.assertEqual(self.send("GET", "/api/trash?topic=library")[1]["items"], [])
+        for topic in ("..%2Freadme", "", "ride&topic=club"):
+            self.assertEqual(self.send("GET", f"/api/comments?topic={topic}")[0], 404)
+
     def test_api_rejects_invalid_params_and_cross_origin(self):
         self.assertEqual(self.send("POST", "/api/comments", {"author": "阿七", "text": ""})[0], 400)
         self.assertEqual(self.send("POST", "/api/comments", {"author": "阿七", "text": "x", "parent": True})[0], 400)

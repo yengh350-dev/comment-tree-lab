@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
+import random
 from pathlib import Path
 import subprocess
 import tempfile
@@ -103,6 +104,100 @@ class CommentTest(unittest.TestCase):
         self.assertEqual(sorted(ids), list(range(2, 50)))
         self.assertEqual(self.run_cli("find", "1")["likes"], 24)
         self.assertEqual(self.run_cli("find", "1")["replies"], 48)
+
+    def test_legacy_migration_and_nested_trash_restore(self):
+        self.db.write_text(
+            "COMMENT-TREE\t1\t5\n"
+            "1\t0\t43\t2\t甲\t楼主\n"
+            "2\t1\t44\t3\t乙\t回复\n"
+            "3\t2\t45\t5\t丙\t子回复\n"
+            "4\t1\t46\t7\t丁\t另一支\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(self.run_cli("find", "1")["replies"], 3)
+        self.assertTrue(self.db.read_text().startswith("COMMENT-TREE\t1\t"))
+        self.assertEqual(self.run_cli("delete", "2"), {"removed": 2})
+        self.assertTrue(self.db.read_text().startswith("COMMENT-TREE\t2\t"))
+        self.assertEqual(self.run_cli("delete", "1"), {"removed": 2})
+        self.assertEqual(self.run_cli("stats")["likes"], 0)
+        trash = {item["comment"]["id"]: item for item in self.run_cli("trash")["items"]}
+        self.assertTrue(trash[1]["canRestore"])
+        self.assertFalse(trash[2]["canRestore"])
+        before = self.db.read_bytes()
+        self.run_cli("restore", "2", code=7)
+        self.assertEqual(self.db.read_bytes(), before)
+        self.assertEqual(self.run_cli("restore", "1"), {"restored": 2})
+        self.assertEqual(self.run_cli("restore", "2"), {"restored": 2})
+        self.assertEqual(self.run_cli("stats")["likes"], 17)
+        self.assertEqual(self.run_cli("find", "1")["replies"], 3)
+        self.assertEqual([row["id"] for row in self.run_cli("list")["comments"]], [1, 2, 3, 4])
+        self.assertEqual(self.run_cli("trash")["items"], [])
+        self.assertEqual(self.run_cli("reply", "1", "戊", "原编号不回收")["id"], 5)
+
+    def test_pin_persists_and_stale_unpin_is_rejected(self):
+        self.run_cli("seed")
+        self.run_cli("pin", "3", code=1)
+        self.assertEqual(self.run_cli("pin", "9"), {"pinned": 9})
+        for order in ("hot", "new", "old"):
+            view = self.run_cli("list", order)
+            self.assertEqual((view["pinned"], view["comments"][0]["id"]), (9, 9))
+        self.run_cli("pin", "7")
+        self.run_cli("unpin", "9", code=8)
+        self.assertEqual(self.run_cli("list")["pinned"], 7)
+        self.assertEqual(self.run_cli("delete", "7")["removed"], 2)
+        self.run_cli("restore", "7")
+        self.assertEqual(self.run_cli("list")["pinned"], 0)
+
+    def test_randomized_forest_matches_reference_model(self):
+        rng = random.Random(461)
+        records = {}
+        marked = set()
+
+        def chain(node):
+            while node:
+                yield node
+                node = records[node]["parent"]
+
+        for step in range(100):
+            live = [i for i in records if not marked.intersection(chain(i))]
+            choices = ["add"]
+            if live:
+                choices += ["remove", "like"]
+            if marked:
+                choices.append("restore")
+            operation = rng.choice(choices)
+            if operation == "add":
+                parents = [i for i in live if records[i]["depth"] < 3]
+                parent = rng.choice([0, *parents])
+                args = ["reply", str(parent)] if parent else ["add"]
+                id = self.run_cli(*args, "u", str(step))["id"]
+                records[id] = {"parent": parent, "likes": 0,
+                               "depth": 1 + (records[parent]["depth"] if parent else 0)}
+            elif operation == "remove":
+                id = rng.choice(live)
+                count = sum(id in chain(i) for i in live)
+                self.assertEqual(self.run_cli("delete", str(id))["removed"], count)
+                marked.add(id)
+            elif operation == "like":
+                id = rng.choice(live)
+                records[id]["likes"] += 1
+                self.assertEqual(self.run_cli("like", str(id))["likes"], records[id]["likes"])
+            else:
+                id = rng.choice(sorted(marked))
+                blocked = marked.intersection(chain(records[id]["parent"]))
+                if blocked:
+                    self.run_cli("restore", str(id), code=7)
+                else:
+                    self.run_cli("restore", str(id))
+                    marked.remove(id)
+
+            if step % 5 == 0:
+                view = self.run_cli("list")
+                expected = {i: records[i] for i in records if not marked.intersection(chain(i))}
+                self.assertEqual({n["id"]: {k: n[k] for k in ("parent", "likes", "depth")}
+                                  for n in view["comments"]}, expected)
+                self.assertEqual(view["stats"]["likes"], sum(n["likes"] for n in expected.values()))
+                self.assertEqual({entry["comment"]["id"] for entry in self.run_cli("trash")["items"]}, marked)
 
     def test_numbered_menu_persists_and_confirms_deletion(self):
         script = "1\n小王\n第一条\n2\n1\n小孙\n回复\n5\n1\nN\n7\n0\n"

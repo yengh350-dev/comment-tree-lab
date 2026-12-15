@@ -20,7 +20,7 @@ web: $(BUILD)/comment-tree
 	$(PYTHON) server.py --db "$(DB)" --port "$(PORT)" --binary "$(BUILD)/comment-tree"
 
 demo: $(BUILD)/comment-tree
-	./$(BUILD)/comment-tree --db "$(DB)" seed
+	$(PYTHON) server.py --seed --db "$(DB)" --binary "$(BUILD)/comment-tree"
 
 clean:
 	rm -rf "$(BUILD)"

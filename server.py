@@ -16,9 +16,43 @@ ASSETS = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
 }
-COMMENT_ROUTE = re.compile(r"/api/comments/([1-9][0-9]{0,9})(/like)?")
+COMMENT_ROUTE = re.compile(r"/api/comments/([1-9][0-9]{0,9})(?:/(like|pin|unpin|restore))?")
 MAX_BODY = 8192
-ERROR_STATUS = {1: 400, 2: 404, 3: 409, 4: 503, 5: 500, 6: 500}
+ERROR_STATUS = {1: 400, 2: 404, 3: 409, 4: 503, 5: 500, 6: 500, 7: 409, 8: 409}
+TOPICS = {
+    "ride": {
+        "title": "江边周末骑行",
+        "summary": "南岸线路、看江的位置和回程的路。",
+        "stops": ["南岸入口", "红色慢行道", "轮渡码头"],
+    },
+    "library": {
+        "title": "图书馆延时开放",
+        "summary": "各楼层闭馆时间、座位和晚间离馆路线。",
+        "stops": ["大厅", "三楼自习区", "西侧门"],
+    },
+    "club": {
+        "title": "校队周末训练",
+        "summary": "周六集合时间、热身安排和器材分工。",
+        "stops": ["器材室", "东操场", "边线集合"],
+    },
+}
+
+
+def topic_database(path, topic):
+    return path if topic == "ride" else path.with_name(f"{path.stem}.{topic}{path.suffix}")
+
+
+def seed_topics(binary, base):
+    for topic, metadata in TOPICS.items():
+        path = topic_database(base, topic)
+        if path.exists() or path.is_symlink():
+            print(f"已有存档，保留内容：{path}")
+            continue
+        result = subprocess.run([binary, "--db", path, "seed", topic], check=False)
+        if result.returncode:
+            return result.returncode
+        print(f"{metadata['title']} → {path}", flush=True)
+    return 0
 
 
 class RequestError(Exception):
@@ -54,10 +88,10 @@ class CommentHandler(BaseHTTPRequestHandler):
         self.respond(status, json.dumps(payload, ensure_ascii=False).encode("utf-8"),
                      "application/json; charset=utf-8")
 
-    def engine(self, *args):
+    def engine(self, topic, *args):
         try:
             result = subprocess.run(
-                [self.server.binary, "--json", "--db", self.server.database, *args],
+                [self.server.binary, "--json", "--db", topic_database(self.server.database, topic), *args],
                 capture_output=True, encoding="utf-8", timeout=8, check=False,
             )
             payload = json.loads(result.stdout)
@@ -111,26 +145,37 @@ class CommentHandler(BaseHTTPRequestHandler):
                 name, mime = ASSETS[target.path]
                 self.respond(HTTPStatus.OK, (ROOT / "web" / name).read_bytes(), mime)
                 return
+            if method == "GET" and target.path == "/api/topics":
+                self.send_json(200, {"topics": [{"id": key, **value} for key, value in TOPICS.items()]})
+                return
+            params = parse_qs(target.query, keep_blank_values=True)
+            selected = params.get("topic", ["ride"])
+            if len(selected) != 1 or selected[0] not in TOPICS:
+                raise RequestError(404, "找不到该讨论主题。")
+            topic = selected[0]
+            if target.path == "/api/trash" and method == "GET":
+                self.send_json(200, self.engine(topic, "trash"))
+                return
             if target.path == "/api/comments":
                 if method == "GET":
-                    order, = parse_qs(target.query).get("order", ["hot"])[:1]
+                    order = params.get("order", ["hot"])[0]
                     if order not in {"hot", "new", "old"}:
                         raise RequestError(400, "未知排序方式。")
-                    self.send_json(200, self.engine("list", order))
+                    self.send_json(200, self.engine(topic, "list", order))
                     return
                 if method == "POST":
                     author, body, parent = self.read_fields()
                     args = ("reply", str(parent), author, body) if parent else ("add", author, body)
-                    self.send_json(201, self.engine(*args))
+                    self.send_json(201, self.engine(topic, *args))
                     return
             match = COMMENT_ROUTE.fullmatch(target.path)
             if match:
                 id_text, suffix = match.groups()
                 if method == "POST" and suffix:
-                    self.send_json(200, self.engine("like", id_text))
+                    self.send_json(200, self.engine(topic, suffix, id_text))
                     return
                 if method == "DELETE" and not suffix:
-                    self.send_json(200, self.engine("delete", id_text))
+                    self.send_json(200, self.engine(topic, "delete", id_text))
                     return
             raise RequestError(404, "找不到该页面或操作。")
         except RequestError as err:
@@ -151,11 +196,14 @@ def main():
     parser.add_argument("--binary", type=Path, default=ROOT / "build/comment-tree")
     parser.add_argument("--db", type=Path, default=Path("comments.tsv"))
     parser.add_argument("--port", type=int, default=8787)
+    parser.add_argument("--seed", action="store_true", help="为没有存档的主题载入示例后退出")
     args = parser.parse_args()
     if not args.binary.is_file():
         parser.error("找不到 C 程序，请先运行 make。")
     if not args.db.parent.is_dir():
         parser.error("存档的上级目录不存在。")
+    if args.seed:
+        return seed_topics(args.binary.resolve(), args.db.absolute())
     with CommentServer(("127.0.0.1", args.port), args.binary.resolve(), args.db.absolute()) as server:
         print(f"http://127.0.0.1:{server.server_address[1]}", flush=True)
         try:
@@ -165,4 +213,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

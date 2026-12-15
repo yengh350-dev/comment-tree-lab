@@ -16,10 +16,16 @@
   </header>
   <main class="workspace">
     <aside class="context" aria-label="讨论主题和统计">
+      <div class="topic-switch">
+        <label for="topic-select">讨论主题</label>
+        <select id="topic-select" disabled>
+          <option value="ride">江边周末骑行</option>
+        </select>
+      </div>
       <section class="topic">
-        <h1>江边周末骑行</h1>
-        <p>南岸线路、看江的位置和回程的路。</p>
-        <div class="route" aria-label="讨论场景：南岸入口、红色慢行道、轮渡码头">
+        <h1 id="topic-title">江边周末骑行</h1>
+        <p id="topic-summary">南岸线路、看江的位置和回程的路。</p>
+        <div class="route" id="topic-route" aria-label="讨论场景：南岸入口、红色慢行道、轮渡码头">
           <span>南岸入口</span><span>红色慢行道</span><span>轮渡码头</span>
         </div>
       </section>
@@ -37,18 +43,21 @@
 
     <section class="discussion" aria-labelledby="discussion-heading">
       <div class="discussion-heading">
-        <h2 id="discussion-heading" tabindex="-1">全部评论 <span id="total" aria-label="评论总数"></span></h2>
-        <label class="search"><span class="visually-hidden">查找评论</span>
+        <h2 id="discussion-heading" tabindex="-1"><span id="discussion-label">全部评论</span> <span id="total" aria-label="评论总数"></span></h2>
+        <label class="search" id="search-area"><span class="visually-hidden">查找评论</span>
           <input type="search" id="search" placeholder="查找正文、作者或 #编号" autocomplete="off">
         </label>
       </div>
       <div class="discussion-tools">
-        <div class="sort" role="group" aria-label="评论排序">
+        <div class="sort" id="sort-options" role="group" aria-label="评论排序">
           <button type="button" data-order="hot" aria-pressed="true">热门</button>
           <button type="button" data-order="new" aria-pressed="false">最新</button>
           <button type="button" data-order="old" aria-pressed="false">原顺序</button>
         </div>
-        <button type="button" id="refresh" class="subtle">刷新</button>
+        <div class="view-actions">
+          <button type="button" id="trash-toggle" class="subtle" aria-pressed="false">回收站</button>
+          <button type="button" id="refresh" class="subtle">刷新</button>
+        </div>
       </div>
 
       <form id="compose" class="compose">
@@ -73,7 +82,7 @@
 
   <dialog id="delete-dialog" aria-labelledby="delete-title">
     <form method="dialog">
-      <h2 id="delete-title">删除评论</h2>
+      <h2 id="delete-title">移入回收站</h2>
       <p id="delete-detail"></p>
       <div class="dialog-actions">
         <button value="cancel" autofocus>取消</button>

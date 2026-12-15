@@ -21,6 +21,7 @@ typedef struct {
     size_t matches;
     const char *filter;
     bool by_author;
+    uint32_t pinned;
 } View;
 
 static void json_string(const char *s)
@@ -63,8 +64,9 @@ static bool show_node(const Comment *node, void *data)
         node_json(node);
     } else {
         int indent = view->filter ? 0 : (int)(node->depth - view->base_depth) * 4;
-        printf("%*s%s#%" PRIu32 "  %s  [赞 %" PRIu32 " · 回复 %zu]  %s\n", indent, "",
-               indent ? "└─ " : "", node->id, node->author, node->likes, node->replies, node->text);
+        printf("%*s%s#%" PRIu32 "  %s  [赞 %" PRIu32 " · 回复 %zu]%s  %s\n", indent, "",
+               indent ? "└─ " : "", node->id, node->author, node->likes, node->replies,
+               node->id == view->pinned ? " [置顶]" : "", node->text);
     }
     view->first = false;
     return !ferror(stdout);
@@ -106,16 +108,65 @@ static Result show(const Comments *tree, const Comment *root, Order order,
                    const char *filter, bool by_author, bool json)
 {
     View view = {.json = json, .first = true, .base_depth = root ? root->depth : 1,
-                 .filter = filter, .by_author = by_author};
+                 .filter = filter, .by_author = by_author, .pinned = tree->pinned};
     if (json) fputs("{\"comments\":[", stdout);
     if (root && !show_node(root, &view)) return IO;
-    if (!comments_walk(root ? &root->children : &tree->roots, order, show_node, &view))
-        return UNAVAILABLE;
+    bool ok = root ? comments_walk(&root->children, order, show_node, &view)
+                   : comments_walk_roots(tree, order, show_node, &view);
+    if (!ok) return UNAVAILABLE;
+    if (json) {
+        fputs("],\"stats\":", stdout);
+        stats(tree, true);
+        printf(",\"pinned\":%" PRIu32 "}\n", tree->pinned);
+    } else if (!view.matches) puts("暂无符合条件的评论。");
+    return OK;
+}
+
+static int compare_archived(const void *left, const void *right)
+{
+    const Comment *a = *(const Comment *const *)left, *b = *(const Comment *const *)right;
+    if (a->archived_at != b->archived_at) return a->archived_at > b->archived_at ? -1 : 1;
+    return (b->id > a->id) - (b->id < a->id);
+}
+
+static Result show_trash(const Comments *tree, bool json)
+{
+    size_t count = tree->trash.size;
+    if (!count) {
+        if (json) {
+            fputs("{\"items\":[],\"stats\":", stdout);
+            stats(tree, true);
+            puts("}");
+        } else puts("回收站为空。");
+        return OK;
+    }
+    if (count > SIZE_MAX / sizeof(const Comment *)) return UNAVAILABLE;
+    const Comment **nodes = malloc(count * sizeof *nodes);
+    if (!nodes) return UNAVAILABLE;
+    size_t i = 0;
+    for (const Comment *node = tree->trash.first; node; node = node->next) nodes[i++] = node;
+    qsort(nodes, count, sizeof *nodes, compare_archived);
+    if (json) fputs("{\"items\":[", stdout);
+    for (i = 0; i < count; ++i) {
+        const Comment *node = nodes[i];
+        bool can_restore = !node->parent || comments_find(tree, node->parent->id);
+        if (json) {
+            if (i) putchar(',');
+            printf("{\"archivedAt\":%" PRIu64 ",\"canRestore\":%s,\"comment\":",
+                   node->archived_at, can_restore ? "true" : "false");
+            node_json(node);
+            putchar('}');
+        } else {
+            printf("#%" PRIu32 "  %s  共 %zu 条  %s  %s\n", node->id, node->author, node->replies + 1,
+                   can_restore ? "可恢复" : "请先恢复上级", node->text);
+        }
+    }
     if (json) {
         fputs("],\"stats\":", stdout);
         stats(tree, true);
         puts("}");
-    } else if (!view.matches) puts("暂无符合条件的评论。");
+    }
+    free(nodes);
     return OK;
 }
 
@@ -131,9 +182,11 @@ static void usage(void)
          "  author NAME                搜索同名作者\n"
          "  search TEXT                按正文搜索\n"
          "  like ID                    点赞\n"
-         "  delete ID                  级联删除\n"
+         "  delete ID                  级联移入回收站\n"
+         "  trash / restore ID         查看回收站 / 恢复分支\n"
+         "  pin ID / unpin             置顶主评论 / 取消置顶\n"
          "  stats                      查看统计\n"
-         "  seed                       向全新存档写入示例");
+         "  seed [ride|library|club]   向全新存档写入示例");
 }
 
 static Result persist(const Comments *tree, const Options *opts)
@@ -193,11 +246,34 @@ static Result execute(Comments *tree, const Options *opts, int argc, char **argv
         if (result == OK) result = persist(tree, opts);
         if (result != OK) return result;
         if (json) printf("{\"removed\":%zu}\n", removed);
-        else printf("已删除 %zu 条评论（含子回复）。\n", removed);
+        else printf("已移入回收站 %zu 条评论（含子回复）。\n", removed);
         return OK;
     }
-    if (!strcmp(command, "seed") && argc == 1) {
-        result = comments_demo(tree);
+    if (!strcmp(command, "trash") && argc == 1) return show_trash(tree, json);
+    if (!strcmp(command, "restore") && argc == 2 && id_argument(argv[1], &id)) {
+        result = comments_restore(tree, id, &removed);
+        if (result == OK) result = persist(tree, opts);
+        if (result != OK) return result;
+        if (json) printf("{\"restored\":%zu}\n", removed);
+        else printf("已恢复 %zu 条评论。\n", removed);
+        return OK;
+    }
+    if ((!strcmp(command, "pin") && argc == 2 && id_argument(argv[1], &id)) ||
+        (!strcmp(command, "unpin") && (argc == 1 || (argc == 2 && id_argument(argv[1], &id))))) {
+        if (!strcmp(command, "unpin")) {
+            if (argc == 2 && tree->pinned != id) return PIN_CHANGED;
+            id = 0;
+        }
+        result = comments_pin(tree, id);
+        if (result == OK) result = persist(tree, opts);
+        if (result != OK) return result;
+        if (json) printf("{\"pinned\":%" PRIu32 "}\n", id);
+        else if (id) printf("#%" PRIu32 " 已置顶。\n", id);
+        else puts("已取消置顶。");
+        return OK;
+    }
+    if (!strcmp(command, "seed") && (argc == 1 || argc == 2)) {
+        result = comments_demo(tree, argc == 2 ? argv[1] : "ride");
         if (result == OK) result = persist(tree, opts);
         if (result != OK) return result;
         if (json) printf("{\"inserted\":%zu}\n", tree->count);
@@ -212,7 +288,7 @@ static void report(Result error, bool json)
     static const char *messages[] = {
         "", "命令或字段无效。作者限 32 字，正文限 400 字；示例只能载入全新存档。",
         "找不到该评论。", "已到第 3 层，无法继续回复。", "存储空间、内存或计数已达上限。",
-        "存档格式损坏，已停止读取。", "无法读写存档或输出。"
+        "存档格式损坏，已停止读取。", "无法读写存档或输出。", "请先恢复上级评论，再恢复这条分支。", "置顶评论已变更，请刷新后重试。"
     };
     if (json) {
         printf("{\"code\":%d,\"error\":", error);
@@ -245,7 +321,8 @@ static bool menu(Comments *tree, const Options *opts)
     char *args[4];
     for (;;) {
         puts("\n1 发主评论   2 回复      3 显示评论   4 查找\n"
-             "5 删除       6 点赞      7 统计       8 载入示例\n0 退出");
+             "5 删除       6 点赞      7 统计       8 载入示例\n"
+             "9 回收站     10 恢复     11 置顶      12 取消置顶\n0 退出");
         if (!prompt("选择> ", choice, sizeof choice)) {
             if (feof(stdin) || ferror(stdin)) return !ferror(stdin);
             continue;
@@ -280,13 +357,20 @@ static bool menu(Comments *tree, const Options *opts)
             if (deleting) {
                 uint32_t parsed;
                 if (!id_argument(id, &parsed)) { report(INVALID, false); continue; }
-                if (!prompt("将删除该评论和它的全部回复。确认 y / N> ", choice, sizeof choice) ||
+                if (!prompt("将评论和全部回复移入回收站。确认 y / N> ", choice, sizeof choice) ||
                     strcmp(choice, "y")) continue;
             }
             args[0] = deleting ? "delete" : "like";
             args[count++] = id;
         } else if (!strcmp(choice, "7")) args[0] = "stats";
         else if (!strcmp(choice, "8")) args[0] = "seed";
+        else if (!strcmp(choice, "9")) args[0] = "trash";
+        else if (!strcmp(choice, "12")) args[0] = "unpin";
+        else if (!strcmp(choice, "10") || !strcmp(choice, "11")) {
+            args[0] = !strcmp(choice, "10") ? "restore" : "pin";
+            if (!prompt("评论 ID> ", id, sizeof id)) continue;
+            args[count++] = id;
+        }
         else { report(INVALID, false); continue; }
 
         Result result = opts->path ? run_command(opts, count, args) : execute(tree, opts, count, args);
