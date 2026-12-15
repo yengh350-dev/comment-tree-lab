@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>评论树 · 南岸骑行</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="bar-inner">
+      <a href="/" class="wordmark">评论树<span aria-hidden="true"></span></a>
+      <span class="mode">本地演示</span>
+    </div>
+  </header>
+  <main class="workspace">
+    <aside class="context" aria-label="讨论主题和统计">
+      <section class="topic">
+        <h1>江边周末骑行</h1>
+        <p>南岸线路、看江的位置和回程的路。</p>
+        <div class="route" aria-label="讨论场景：南岸入口、红色慢行道、轮渡码头">
+          <span>南岸入口</span><span>红色慢行道</span><span>轮渡码头</span>
+        </div>
+      </section>
+      <details class="stats" id="stats-panel" open>
+        <summary>讨论概况</summary>
+        <dl>
+          <div><dt>主评论</dt><dd id="stat-roots">—</dd></div>
+          <div><dt>回复</dt><dd id="stat-replies">—</dd></div>
+          <div><dt>平均每楼回复</dt><dd id="stat-average">—</dd></div>
+          <div><dt>最深回复</dt><dd id="stat-depth">—</dd></div>
+          <div><dt>收到的赞</dt><dd id="stat-likes">—</dd></div>
+        </dl>
+      </details>
+    </aside>
+
+    <section class="discussion" aria-labelledby="discussion-heading">
+      <div class="discussion-heading">
+        <h2 id="discussion-heading">全部评论 <span id="total" aria-label="评论总数"></span></h2>
+        <label class="search"><span class="visually-hidden">查找评论</span>
+          <input type="search" id="search" placeholder="查找正文、作者或 #编号" autocomplete="off">
+        </label>
+      </div>
+      <div class="discussion-tools">
+        <div class="sort" role="group" aria-label="评论排序">
+          <button type="button" data-order="hot" aria-pressed="true">热门</button>
+          <button type="button" data-order="new" aria-pressed="false">最新</button>
+          <button type="button" data-order="old" aria-pressed="false">原顺序</button>
+        </div>
+        <button type="button" id="refresh" class="subtle">刷新</button>
+      </div>
+
+      <form id="compose" class="compose">
+        <div class="compose-heading">
+          <h3 id="compose-title">写评论</h3>
+          <button type="button" id="cancel-reply" class="subtle" hidden>取消回复</button>
+        </div>
+        <label for="author" class="visually-hidden">昵称</label>
+        <input id="author" placeholder="昵称" required autocomplete="nickname">
+        <label for="body" class="visually-hidden">评论正文</label>
+        <textarea id="body" rows="2" required placeholder="聊聊你的想法…" aria-describedby="body-count"></textarea>
+        <div class="compose-actions">
+          <span id="body-count">0 / 400</span>
+          <button type="submit" id="submit" class="primary">发布</button>
+        </div>
+      </form>
+      <div class="feedback" id="feedback" role="status" aria-live="polite"></div>
+      <div id="threads" class="threads" aria-busy="true"><p class="empty">正在读取评论。</p></div>
+    </section>
+  </main>
+
+  <dialog id="delete-dialog" aria-labelledby="delete-title">
+    <form method="dialog">
+      <h2 id="delete-title">删除评论</h2>
+      <p id="delete-detail"></p>
+      <div class="dialog-actions">
+        <button value="cancel" autofocus>取消</button>
+        <button value="delete" class="danger">确认删除</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

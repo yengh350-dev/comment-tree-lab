@@ -1,0 +1,263 @@
+const byId = (id) => document.getElementById(id);
+const list = byId("threads");
+const search = byId("search");
+const form = byId("compose");
+const author = byId("author");
+const body = byId("body");
+const dialog = byId("delete-dialog");
+const collapsed = new Set();
+byId("stats-panel").open = !window.matchMedia("(max-width: 560px)").matches;
+const sortButtons = Array.from(document.querySelectorAll("[data-order]"));
+const timeFormat = new Intl.DateTimeFormat("zh-CN", {
+  month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
+});
+
+let comments = [];
+let order = "hot";
+let replyTo = null;
+let deleting = null;
+let loadingVersion = 0;
+let mutating = false;
+
+function el(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function action(text, operation, id, className) {
+  const button = el("button", text, className);
+  button.type = "button";
+  button.dataset.action = operation;
+  button.dataset.id = id;
+  return button;
+}
+
+function message(value, error = false) {
+  const region = byId("feedback");
+  region.dataset.error = String(error);
+  region.textContent = value;
+}
+
+function setReply(node) {
+  replyTo = node;
+  byId("compose-title").textContent = node ? `回复 ${node.author} · #${node.id}` : "写评论";
+  byId("cancel-reply").hidden = !node;
+  byId("submit").textContent = node ? "发送回复" : "发布";
+  body.placeholder = node ? "写下你的回复…" : "聊聊你的想法…";
+}
+
+function renderStats(stats) {
+  byId("total").textContent = stats.total;
+  byId("stat-roots").textContent = stats.roots;
+  byId("stat-replies").textContent = stats.replies;
+  byId("stat-average").textContent = stats.average.toFixed(2);
+  byId("stat-depth").textContent = `${stats.depth} / ${stats.maxDepth} 层`;
+  byId("stat-likes").textContent = stats.likes;
+}
+
+function tree(children, parent, filtering) {
+  const grouping = el("ol", undefined, parent ? "replies" : "");
+  for (const comment of children.get(parent) ?? []) {
+    const item = el("li");
+    item.id = `comment-${comment.id}`;
+    const article = el("article", undefined, "node");
+    article.setAttribute("aria-label", `#${comment.id} ${comment.author}的评论`);
+    const avatar = el("span", Array.from(comment.author)[0], "avatar");
+    avatar.setAttribute("aria-hidden", "true");
+    const contents = el("div");
+    const header = el("header");
+    const date = new Date(comment.created * 1000);
+    const time = el("time", timeFormat.format(date));
+    time.dateTime = date.toISOString();
+    header.append(el("strong", comment.author), time, el("span", `#${comment.id}`, "ref"));
+    const actions = el("div", undefined, "node-actions");
+    actions.append(action(`赞 ${comment.likes}`, "like", comment.id));
+    if (comment.depth < 3) actions.append(action("回复", "reply", comment.id));
+    else actions.append(el("span", "已达第 3 层", "depth-limit"));
+    if (comment.replies && !filtering) {
+      const hidden = collapsed.has(comment.id);
+      const toggle = action(hidden ? `展开回复（${comment.replies}）` : "收起回复", "toggle", comment.id);
+      toggle.setAttribute("aria-expanded", String(!hidden));
+      toggle.setAttribute("aria-controls", `replies-${comment.id}`);
+      actions.append(toggle);
+    }
+    actions.append(action("删除", "delete", comment.id, "remove"));
+    contents.append(header, el("p", comment.text), actions);
+    article.append(avatar, contents);
+    item.append(article);
+    if (children.has(comment.id)) {
+      const replies = tree(children, comment.id, filtering);
+      replies.id = `replies-${comment.id}`;
+      replies.hidden = !filtering && collapsed.has(comment.id);
+      item.append(replies);
+    }
+    grouping.append(item);
+  }
+  return grouping;
+}
+
+function render() {
+  const active = document.activeElement;
+  const focus = list.contains(active) ? {...active.dataset} : {};
+  const query = search.value.trim().toLocaleLowerCase();
+  const filtering = query.length > 0;
+  const visible = new Set();
+  if (filtering) {
+    // The engine sends parents before descendants. A reverse pass sends
+    // matches back up the branch so deep replies retain their context.
+    for (let i = comments.length - 1; i >= 0; --i) {
+      const node = comments[i];
+      const match = /^#\d+$/.test(query) ? `#${node.id}` === query
+        : node.author.toLocaleLowerCase().includes(query) || node.text.toLocaleLowerCase().includes(query);
+      if (match || visible.has(node.id)) {
+        visible.add(node.id);
+        if (node.parent) visible.add(node.parent);
+      }
+    }
+  }
+  const children = new Map();
+  for (const node of comments) {
+    if (filtering && !visible.has(node.id)) continue;
+    if (!children.has(node.parent)) children.set(node.parent, []);
+    children.get(node.parent).push(node);
+  }
+  if (children.size) list.replaceChildren(tree(children, 0, filtering));
+  else list.replaceChildren(el("p", filtering ? "没有符合条件的评论。" : "还没有评论。可以先写一条。", "empty"));
+  if (focus.action) {
+    list.querySelector(`button[data-action="${focus.action}"][data-id="${focus.id}"]`)?.focus({preventScroll: true});
+  }
+}
+
+async function request(url, init) {
+  const response = await fetch(url, init);
+  const payload = await response.json();
+  if (!response.ok) throw new Error(payload.error || "请求失败。");
+  return payload;
+}
+
+async function refresh() {
+  const version = ++loadingVersion;
+  list.setAttribute("aria-busy", "true");
+  try {
+    const data = await request(`/api/comments?order=${order}`);
+    if (version !== loadingVersion) return;
+    comments = data.comments;
+    if (replyTo && !comments.some((node) => node.id === replyTo.id)) setReply(null);
+    renderStats(data.stats);
+    render();
+  } catch (error) {
+    if (version !== loadingVersion) return;
+    message(error.message, true);
+    if (!comments.length) list.replaceChildren(el("p", "读取失败，请点刷新重试。", "empty"));
+    throw error;
+  } finally {
+    if (version === loadingVersion) list.setAttribute("aria-busy", "false");
+  }
+}
+
+async function mutate(url, init, success) {
+  if (mutating) return;
+  mutating = true;
+  byId("submit").disabled = true;
+  try {
+    const result = await request(url, init);
+    await success(result);
+    // The write has committed. Report a subsequent refresh failure
+    // separately so the user does not submit the same text twice.
+    await refresh();
+  } catch (error) {
+    message(error.message, true);
+  } finally {
+    mutating = false;
+    byId("submit").disabled = false;
+  }
+}
+
+function countBody() {
+  byId("body-count").textContent = `${Array.from(body.value).length} / 400`;
+}
+
+body.addEventListener("input", countBody);
+search.addEventListener("input", render);
+byId("cancel-reply").addEventListener("click", () => { setReply(null); body.focus(); });
+byId("refresh").addEventListener("click", async () => {
+  try { await refresh(); message("已刷新。"); } catch { /* refresh announces the error */ }
+});
+
+for (const button of sortButtons) {
+  button.addEventListener("click", () => {
+    order = button.dataset.order;
+    for (const item of sortButtons) item.setAttribute("aria-pressed", String(item === button));
+    refresh().catch(() => {});
+  });
+}
+
+form.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const name = author.value.trim();
+  const text = body.value.replace(/[\r\n\t]+/g, " ").trim();
+  if (!name || Array.from(name).length > 32) { message("请输入 1 到 32 字的昵称。", true); author.focus(); return; }
+  if (!text || Array.from(text).length > 400) { message("请输入 1 到 400 字的评论。", true); body.focus(); return; }
+  const parent = replyTo?.id ?? 0;
+  mutate("/api/comments", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({author: name, text, parent}),
+  }, ({id}) => {
+    body.value = "";
+    countBody();
+    setReply(null);
+    if (parent) {
+      let current = comments.find((node) => node.id === parent);
+      while (current) {
+        collapsed.delete(current.id);
+        current = comments.find((node) => node.id === current.parent);
+      }
+    }
+    message(`已发布 #${id}。`);
+  });
+});
+
+list.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-action]");
+  if (!button || mutating) return;
+  const id = Number(button.dataset.id);
+  const node = comments.find((item) => item.id === id);
+  if (!node) return;
+  switch (button.dataset.action) {
+    case "reply":
+      setReply(node);
+      body.focus();
+      break;
+    case "like":
+      mutate(`/api/comments/${id}/like`, {method: "POST"}, () => message(`已为 #${id} 点赞。`));
+      break;
+    case "toggle":
+      if (collapsed.has(id)) collapsed.delete(id);
+      else collapsed.add(id);
+      render();
+      break;
+    case "delete":
+      deleting = id;
+      dialog.returnValue = "cancel";
+      byId("delete-detail").textContent = node.replies
+        ? `#${id} 和下面的 ${node.replies} 条回复会一并删除。` : `确定删除 #${id} 吗？`;
+      dialog.showModal();
+      break;
+  }
+});
+
+dialog.addEventListener("close", () => {
+  const id = deleting;
+  deleting = null;
+  if (dialog.returnValue === "delete" && id) {
+    mutate(`/api/comments/${id}`, {method: "DELETE"}, ({removed}) => {
+      message(`已删除 ${removed} 条评论。`);
+      search.focus({preventScroll: true});
+    });
+  }
+});
+
+refresh().catch(() => {});

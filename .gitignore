@@ -1,0 +1,6 @@
+/build*/
+__pycache__/
+*.tsv
+*.tsv.lock
+*.tsv.tmp.*
+.DS_Store
