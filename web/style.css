@@ -83,7 +83,8 @@ h1, h2, h3, p, dl, dd { margin: 0; }
 .avatar { display: grid; place-items: center; align-self: start; border-radius: 50%; min-height: 33px; background: var(--green-pale); color: var(--green); font-size: .81rem; font-weight: 700; }
 .node header { display: flex; flex-wrap: wrap; gap: .35rem .65rem; align-items: baseline; }
 .node strong { overflow-wrap: anywhere; }
-.node .ref, .node time { color: var(--muted); font-size: .76rem; font-variant-numeric: tabular-nums; }
+.filter-summary { margin: 0 0 .45rem; color: var(--muted); font-size: .84rem; }
+.node .ref, .node time, .node .context-label { color: var(--muted); font-size: .76rem; font-variant-numeric: tabular-nums; }
 .node p { margin: .27rem 0 .18rem; overflow-wrap: anywhere; white-space: pre-wrap; }
 .node-actions { display: flex; flex-wrap: wrap; column-gap: .55rem; align-items: center; }
 .node-actions button { border: 0; background: transparent; color: var(--green); font-size: .81rem; padding: .2rem .42rem; min-height: 37px; }

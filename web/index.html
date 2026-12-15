@@ -37,7 +37,7 @@
 
     <section class="discussion" aria-labelledby="discussion-heading">
       <div class="discussion-heading">
-        <h2 id="discussion-heading">全部评论 <span id="total" aria-label="评论总数"></span></h2>
+        <h2 id="discussion-heading" tabindex="-1">全部评论 <span id="total" aria-label="评论总数"></span></h2>
         <label class="search"><span class="visually-hidden">查找评论</span>
           <input type="search" id="search" placeholder="查找正文、作者或 #编号" autocomplete="off">
         </label>
@@ -66,6 +66,7 @@
         </div>
       </form>
       <div class="feedback" id="feedback" role="status" aria-live="polite"></div>
+      <p id="filter-summary" class="filter-summary" aria-live="polite" hidden></p>
       <div id="threads" class="threads" aria-busy="true"><p class="empty">正在读取评论。</p></div>
     </section>
   </main>

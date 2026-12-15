@@ -57,12 +57,13 @@ function renderStats(stats) {
   byId("stat-likes").textContent = stats.likes;
 }
 
-function tree(children, parent, filtering) {
+function tree(children, parent, matches) {
   const grouping = el("ol", undefined, parent ? "replies" : "");
   for (const comment of children.get(parent) ?? []) {
     const item = el("li");
     item.id = `comment-${comment.id}`;
     const article = el("article", undefined, "node");
+    article.tabIndex = -1;
     article.setAttribute("aria-label", `#${comment.id} ${comment.author}的评论`);
     const avatar = el("span", Array.from(comment.author)[0], "avatar");
     avatar.setAttribute("aria-hidden", "true");
@@ -72,11 +73,12 @@ function tree(children, parent, filtering) {
     const time = el("time", timeFormat.format(date));
     time.dateTime = date.toISOString();
     header.append(el("strong", comment.author), time, el("span", `#${comment.id}`, "ref"));
+    if (matches && !matches.has(comment.id)) header.append(el("span", "上文", "context-label"));
     const actions = el("div", undefined, "node-actions");
     actions.append(action(`赞 ${comment.likes}`, "like", comment.id));
     if (comment.depth < 3) actions.append(action("回复", "reply", comment.id));
     else actions.append(el("span", "已达第 3 层", "depth-limit"));
-    if (comment.replies && !filtering) {
+    if (comment.replies && !matches) {
       const hidden = collapsed.has(comment.id);
       const toggle = action(hidden ? `展开回复（${comment.replies}）` : "收起回复", "toggle", comment.id);
       toggle.setAttribute("aria-expanded", String(!hidden));
@@ -88,9 +90,9 @@ function tree(children, parent, filtering) {
     article.append(avatar, contents);
     item.append(article);
     if (children.has(comment.id)) {
-      const replies = tree(children, comment.id, filtering);
+      const replies = tree(children, comment.id, matches);
       replies.id = `replies-${comment.id}`;
-      replies.hidden = !filtering && collapsed.has(comment.id);
+      replies.hidden = !matches && collapsed.has(comment.id);
       item.append(replies);
     }
     grouping.append(item);
@@ -104,6 +106,7 @@ function render() {
   const query = search.value.trim().toLocaleLowerCase();
   const filtering = query.length > 0;
   const visible = new Set();
+  const matches = filtering ? new Set() : null;
   if (filtering) {
     // The engine sends parents before descendants. A reverse pass sends
     // matches back up the branch so deep replies retain their context.
@@ -111,19 +114,23 @@ function render() {
       const node = comments[i];
       const match = /^#\d+$/.test(query) ? `#${node.id}` === query
         : node.author.toLocaleLowerCase().includes(query) || node.text.toLocaleLowerCase().includes(query);
+      if (match) matches.add(node.id);
       if (match || visible.has(node.id)) {
         visible.add(node.id);
         if (node.parent) visible.add(node.parent);
       }
     }
   }
+  const summary = byId("filter-summary");
+  summary.hidden = !filtering;
+  if (filtering) summary.textContent = `找到 ${matches.size} 条评论`;
   const children = new Map();
   for (const node of comments) {
     if (filtering && !visible.has(node.id)) continue;
     if (!children.has(node.parent)) children.set(node.parent, []);
     children.get(node.parent).push(node);
   }
-  if (children.size) list.replaceChildren(tree(children, 0, filtering));
+  if (children.size) list.replaceChildren(tree(children, 0, matches));
   else list.replaceChildren(el("p", filtering ? "没有符合条件的评论。" : "还没有评论。可以先写一条。", "empty"));
   if (focus.action) {
     list.querySelector(`button[data-action="${focus.action}"][data-id="${focus.id}"]`)?.focus({preventScroll: true});
@@ -157,7 +164,7 @@ async function refresh() {
   }
 }
 
-async function mutate(url, init, success) {
+async function mutate(url, init, success, afterRefresh) {
   if (mutating) return;
   mutating = true;
   byId("submit").disabled = true;
@@ -167,6 +174,7 @@ async function mutate(url, init, success) {
     // The write has committed. Report a subsequent refresh failure
     // separately so the user does not submit the same text twice.
     await refresh();
+    afterRefresh?.();
   } catch (error) {
     message(error.message, true);
   } finally {
@@ -253,9 +261,16 @@ dialog.addEventListener("close", () => {
   const id = deleting;
   deleting = null;
   if (dialog.returnValue === "delete" && id) {
+    const node = comments.find((item) => item.id === id);
+    const siblings = comments.filter((item) => item.parent === node?.parent);
+    const index = siblings.findIndex((item) => item.id === id);
+    const nearby = [siblings[index + 1]?.id, siblings[index - 1]?.id, node?.parent];
     mutate(`/api/comments/${id}`, {method: "DELETE"}, ({removed}) => {
       message(`已删除 ${removed} 条评论。`);
-      search.focus({preventScroll: true});
+    }, () => {
+      const articles = nearby.map((candidate) => byId(`comment-${candidate}`)?.firstElementChild);
+      const focus = articles.find((article) => article?.getClientRects().length) || byId("discussion-heading");
+      focus.focus();
     });
   }
 });
