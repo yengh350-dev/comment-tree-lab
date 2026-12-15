@@ -122,8 +122,7 @@ function render() {
     }
   }
   const summary = byId("filter-summary");
-  summary.hidden = !filtering;
-  if (filtering) summary.textContent = `找到 ${matches.size} 条评论`;
+  summary.textContent = filtering ? `找到 ${matches.size} 条评论` : "";
   const children = new Map();
   for (const node of comments) {
     if (filtering && !visible.has(node.id)) continue;
